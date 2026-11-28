@@ -1,4 +1,5 @@
 from kivy.lang import Builder
+from kivy.properties import NumericProperty, StringProperty
 from kivy.factory import Factory
 from kivymd.app import MDApp
 from kivymd.uix.dialog import MDDialog
@@ -10,6 +11,8 @@ from kivy.core.audio import SoundLoader
 from kivy.clock import Clock
 from kivy.utils import platform
 from kivy.metrics import dp
+from kivymd.uix.boxlayout import MDBoxLayout
+from kivy.uix.label import Label
 import sqlite3
 import os
 import hashlib
@@ -339,15 +342,17 @@ def scan_and_collect(db_path, dst_dir, covers_dir, progress_cb):
 
 
 # ---------------------------------------------------------------------------
-# TrackItem как Python-класс (надёжнее, чем KV dynamic class)
+# TrackItem с Kivy Properties (КЛЮЧЕВОЕ!)
 # ---------------------------------------------------------------------------
-from kivymd.uix.boxlayout import MDBoxLayout
-from kivy.uix.label import Label
-
-
 class TrackItem(MDBoxLayout):
     """Элемент списка треков для RecycleView."""
     
+    # Kivy Properties — RecycleView маппит данные на эти свойства
+    track_id = NumericProperty(None, allownone=True)
+    title = StringProperty("")
+    subtitle = StringProperty("")
+    duration = StringProperty("")
+
     def __init__(self, **kwargs):
         super().__init__(
             orientation="horizontal",
@@ -384,19 +389,14 @@ class TrackItem(MDBoxLayout):
         )
         self.add_widget(self.duration_label)
 
-        self.track_id = None
+        # Биндим Properties на Labels
+        self.bind(title=lambda inst, val: setattr(self.title_label, 'text', val))
+        self.bind(subtitle=lambda inst, val: setattr(self.subtitle_label, 'text', val))
+        self.bind(duration=lambda inst, val: setattr(self.duration_label, 'text', val))
+
         self.app_ref = None
 
-    def refresh_view_attrs(self, rv, index, data):
-        """Вызывается RecycleView при переиспользовании виджета."""
-        super().refresh_view_attrs(rv, index, data)
-        self.track_id = data.get('track_id')
-        self.title_label.text = data.get('title', '')
-        self.subtitle_label.text = data.get('subtitle', '')
-        self.duration_label.text = data.get('duration', '')
-
     def on_touch_down(self, touch):
-        """Обработка нажатия на строку."""
         if self.collide_point(*touch.pos) and self.track_id is not None:
             if self.app_ref:
                 self.app_ref.play_track(self.track_id)
@@ -404,7 +404,6 @@ class TrackItem(MDBoxLayout):
         return super().on_touch_down(touch)
 
 
-# Регистрируем класс в Factory
 Factory.register('TrackItem', cls=TrackItem)
 
 
@@ -699,7 +698,7 @@ class MusicApp(MDApp):
             rv = list_screen.ids.rv
             rv.data = self.track_data
             
-            # Устанавливаем ссылку на приложение для всех виджетов
+            # Устанавливаем app_ref на все созданные виджеты
             for widget in rv.children:
                 if hasattr(widget, 'app_ref'):
                     widget.app_ref = self
