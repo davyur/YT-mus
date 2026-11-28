@@ -1,7 +1,10 @@
 from kivy.lang import Builder
+from kivy.factory import Factory
 from kivymd.app import MDApp
 from kivymd.uix.dialog import MDDialog
 from kivymd.uix.button import MDFlatButton
+from kivy.uix.recycleview import RecycleView
+from kivy.uix.recycleboxlayout import RecycleBoxLayout
 from kivy.uix.screenmanager import ScreenManager, Screen
 from kivy.core.audio import SoundLoader
 from kivy.clock import Clock
@@ -336,7 +339,77 @@ def scan_and_collect(db_path, dst_dir, covers_dir, progress_cb):
 
 
 # ---------------------------------------------------------------------------
-# UI — RecycleView через KV
+# TrackItem как Python-класс (надёжнее, чем KV dynamic class)
+# ---------------------------------------------------------------------------
+from kivymd.uix.boxlayout import MDBoxLayout
+from kivy.uix.label import Label
+
+
+class TrackItem(MDBoxLayout):
+    """Элемент списка треков для RecycleView."""
+    
+    def __init__(self, **kwargs):
+        super().__init__(
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(64),
+            padding=dp(8),
+            spacing=dp(8),
+            **kwargs
+        )
+        self.title_label = Label(
+            halign="left",
+            valign="middle",
+            font_size="14sp",
+            color=(1, 1, 1, 1),
+        )
+        self.subtitle_label = Label(
+            halign="left",
+            valign="middle",
+            font_size="11sp",
+            color=(0.7, 0.7, 0.7, 1),
+        )
+        text_box = MDBoxLayout(orientation="vertical", spacing=dp(2))
+        text_box.add_widget(self.title_label)
+        text_box.add_widget(self.subtitle_label)
+        self.add_widget(text_box)
+
+        self.duration_label = Label(
+            halign="right",
+            valign="middle",
+            font_size="12sp",
+            color=(0.6, 0.6, 0.6, 1),
+            size_hint_x=None,
+            width=dp(50),
+        )
+        self.add_widget(self.duration_label)
+
+        self.track_id = None
+        self.app_ref = None
+
+    def refresh_view_attrs(self, rv, index, data):
+        """Вызывается RecycleView при переиспользовании виджета."""
+        super().refresh_view_attrs(rv, index, data)
+        self.track_id = data.get('track_id')
+        self.title_label.text = data.get('title', '')
+        self.subtitle_label.text = data.get('subtitle', '')
+        self.duration_label.text = data.get('duration', '')
+
+    def on_touch_down(self, touch):
+        """Обработка нажатия на строку."""
+        if self.collide_point(*touch.pos) and self.track_id is not None:
+            if self.app_ref:
+                self.app_ref.play_track(self.track_id)
+            return True
+        return super().on_touch_down(touch)
+
+
+# Регистрируем класс в Factory
+Factory.register('TrackItem', cls=TrackItem)
+
+
+# ---------------------------------------------------------------------------
+# UI
 # ---------------------------------------------------------------------------
 KV = """
 #:import dp kivy.metrics.dp
@@ -478,38 +551,6 @@ ScreenManager:
                         id: mode_btn
                         icon: "repeat-off"
                         on_release: app.cycle_mode()
-
-<TrackItem@MDBoxLayout>:
-    orientation: "horizontal"
-    size_hint_y: None
-    height: dp(64)
-    padding: dp(8)
-    spacing: dp(8)
-
-    MDLabel:
-        text: root.title or ""
-        halign: "left"
-        valign: "middle"
-        font_size: "14sp"
-        theme_text_color: "Primary"
-
-    MDLabel:
-        text: root.subtitle or ""
-        halign: "left"
-        valign: "middle"
-        font_size: "11sp"
-        theme_text_color: "Secondary"
-
-    MDLabel:
-        text: root.duration or ""
-        halign: "right"
-        valign: "middle"
-        font_size: "12sp"
-        theme_text_color: "Hint"
-        size_hint_x: None
-        width: dp(50)
-
-    on_touch_down: app.play_track(root.track_id) if self.collide_point(*args[1].pos) else None
 """
 
 
@@ -657,6 +698,11 @@ class MusicApp(MDApp):
             list_screen = self.root.get_screen("list")
             rv = list_screen.ids.rv
             rv.data = self.track_data
+            
+            # Устанавливаем ссылку на приложение для всех виджетов
+            for widget in rv.children:
+                if hasattr(widget, 'app_ref'):
+                    widget.app_ref = self
             
             print(f"RecycleView data set: {len(rv.data)} items")
 
