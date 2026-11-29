@@ -395,7 +395,11 @@ class TrackItem(MDBoxLayout):
             if self.collide_point(*touch.pos) and self.track_id and self.track_id > 0:
                 app = MDApp.get_running_app()
                 if app:
-                    app.play_track(self.track_id)
+                    # Сначала переключаем на экран списка
+                    if app.root.current != "list":
+                        app.root.current = "list"
+                    # Затем запускаем трек
+                    Clock.schedule_once(lambda dt: app.play_track(self.track_id), 0)
                 return True
         except Exception as e:
             print(f"TrackItem touch error: {e}")
@@ -488,6 +492,8 @@ ScreenManager:
         RecycleView:
             id: rv
             viewclass: "TrackItem"
+            scroll_type: ['content', 'bars']
+            bar_width: dp(10)
             RecycleBoxLayout:
                 default_size: None, dp(64)
                 default_size_hint: 1, None
@@ -587,6 +593,16 @@ class MusicApp(MDApp):
             lambda dt: setattr(self.root.get_screen("main").ids.path_label, "text",
                                f"Папка: {self.dst_dir}"), 2.0
         )
+
+    def on_pause(self):
+        """Приложение сворачивается - продолжаем работу в фоне."""
+        print("App paused - continuing in background")
+        return True
+
+    def on_resume(self):
+        """Приложение разворачивается."""
+        print("App resumed")
+        pass
 
     def go_main(self):
         self.root.current = "main"
@@ -696,6 +712,9 @@ class MusicApp(MDApp):
             rv = list_screen.ids.rv
             rv.data = self.track_data
             
+            # Форсируем обновление RecycleView
+            rv.refresh_from_data()
+            
             print(f"RecycleView data set: {len(rv.data)} items")
 
             self.root.current = "list"
@@ -753,12 +772,16 @@ class MusicApp(MDApp):
             self.sound.play()
             self.is_playing = True
 
-            list_screen = self.root.get_screen("list")
-            list_screen.ids.now_playing_label.text = f"♪ {title} — {artist}"
-            list_screen.ids.play_pause_btn.icon = "pause"
+            # Обновляем UI
+            try:
+                list_screen = self.root.get_screen("list")
+                list_screen.ids.now_playing_label.text = f"♪ {title} — {artist}"
+                list_screen.ids.play_pause_btn.icon = "pause"
 
-            if self.sound.length > 0:
-                list_screen.ids.progress_slider.max = self.sound.length
+                if self.sound.length > 0:
+                    list_screen.ids.progress_slider.max = self.sound.length
+            except Exception as e:
+                print(f"UI update error: {e}")
 
             print(f"Playing: {title} by {artist}")
         except Exception as e:
@@ -772,66 +795,78 @@ class MusicApp(MDApp):
             self._last_error = err
 
     def toggle_play_pause(self):
-        if not self.sound:
-            return
+        try:
+            if not self.sound:
+                return
 
-        if self.is_playing:
-            self.sound.pause()
-            self.is_playing = False
-            self.root.get_screen("list").ids.play_pause_btn.icon = "play"
-        else:
-            self.sound.play()
-            self.is_playing = True
-            self.root.get_screen("list").ids.play_pause_btn.icon = "pause"
+            if self.is_playing:
+                self.sound.pause()
+                self.is_playing = False
+                self.root.get_screen("list").ids.play_pause_btn.icon = "play"
+            else:
+                self.sound.play()
+                self.is_playing = True
+                self.root.get_screen("list").ids.play_pause_btn.icon = "pause"
+        except Exception as e:
+            print(f"toggle_play_pause error: {e}")
 
     def stop_track(self):
-        if self.sound:
-            self.sound.stop()
-            self.sound.unload()
-            self.sound = None
+        try:
+            if self.sound:
+                self.sound.stop()
+                self.sound.unload()
+                self.sound = None
 
-        self.is_playing = False
-        self.current_track_id = None
+            self.is_playing = False
+            self.current_track_id = None
 
-        list_screen = self.root.get_screen("list")
-        list_screen.ids.now_playing_label.text = "Не играет"
-        list_screen.ids.play_pause_btn.icon = "play"
-        list_screen.ids.progress_slider.value = 0
+            list_screen = self.root.get_screen("list")
+            list_screen.ids.now_playing_label.text = "Не играет"
+            list_screen.ids.play_pause_btn.icon = "play"
+            list_screen.ids.progress_slider.value = 0
+        except Exception as e:
+            print(f"stop_track error: {e}")
 
     def next_track(self):
-        if not self.track_queue:
-            return
+        try:
+            if not self.track_queue:
+                return
 
-        if self.play_mode == REPEAT_ONE:
-            if self.current_track_id:
-                self.play_track(self.current_track_id)
-            return
+            if self.play_mode == REPEAT_ONE:
+                if self.current_track_id:
+                    self.play_track(self.current_track_id)
+                return
 
-        if self.play_mode == SHUFFLE:
-            if len(self.track_queue) > 1:
-                next_id = random.choice(self.track_queue)
-                while next_id == self.current_track_id and len(self.track_queue) > 1:
+            if self.play_mode == SHUFFLE:
+                if len(self.track_queue) > 1:
                     next_id = random.choice(self.track_queue)
-                self.play_track(next_id)
-            return
+                    while next_id == self.current_track_id and len(self.track_queue) > 1:
+                        next_id = random.choice(self.track_queue)
+                    self.play_track(next_id)
+                return
 
-        if self.queue_index < 0:
-            self.queue_index = 0
-        elif self.queue_index < len(self.track_queue) - 1:
-            self.queue_index += 1
-        elif self.play_mode == REPEAT_ALL:
-            self.queue_index = 0
-        else:
-            self.stop_track()
-            return
+            if self.queue_index < 0:
+                self.queue_index = 0
+            elif self.queue_index < len(self.track_queue) - 1:
+                self.queue_index += 1
+            elif self.play_mode == REPEAT_ALL:
+                self.queue_index = 0
+            else:
+                self.stop_track()
+                return
 
-        self.play_track(self.track_queue[self.queue_index])
+            self.play_track(self.track_queue[self.queue_index])
+        except Exception as e:
+            print(f"next_track error: {e}")
 
     def prev_track(self):
-        if not self.track_queue or self.queue_index <= 0:
-            return
-        self.queue_index -= 1
-        self.play_track(self.track_queue[self.queue_index])
+        try:
+            if not self.track_queue or self.queue_index <= 0:
+                return
+            self.queue_index -= 1
+            self.play_track(self.track_queue[self.queue_index])
+        except Exception as e:
+            print(f"prev_track error: {e}")
 
     def cycle_mode(self):
         self.play_mode = (self.play_mode + 1) % 4
