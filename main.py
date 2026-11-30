@@ -1,9 +1,9 @@
 from kivy.lang import Builder
-from kivy.properties import NumericProperty, StringProperty, ObjectProperty
+from kivy.properties import NumericProperty, StringProperty
 from kivy.factory import Factory
 from kivymd.app import MDApp
 from kivymd.uix.dialog import MDDialog
-from kivymd.uix.button import MDFlatButton
+from kivymd.uix.button import MDFlatButton, MDIconButton
 from kivy.uix.recycleview import RecycleView
 from kivy.uix.recycleboxlayout import RecycleBoxLayout
 from kivy.uix.screenmanager import ScreenManager, Screen
@@ -13,7 +13,6 @@ from kivy.utils import platform
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
-from kivy.graphics import Color, Rectangle
 import sqlite3
 import os
 import hashlib
@@ -27,8 +26,8 @@ from collections import OrderedDict
 # ---------------------------------------------------------------------------
 SUPPORTED_EXTENSIONS = {".mp3", ".m4a", ".flac", ".wav", ".ogg", ".aac", ".wma"}
 ERROR_LOG = "/data/data/org.davyur.ytmus/files/error.log"
-MAX_COVER_CACHE = 50  # максимум обложек в RAM
-PRELOAD_NEXT = True   # предзагружать следующий трек
+MAX_COVER_CACHE = 50
+PRELOAD_NEXT = True
 
 REPEAT_OFF = 0
 REPEAT_ALL = 1
@@ -40,7 +39,6 @@ SHUFFLE = 3
 # LRU-кэш для обложек
 # ---------------------------------------------------------------------------
 class LruCache:
-    """Кэш с ограниченным размером, удаляет старые записи."""
     def __init__(self, max_size=50):
         self.max_size = max_size
         self.cache = OrderedDict()
@@ -66,22 +64,20 @@ class LruCache:
 # Кэш треков в памяти
 # ---------------------------------------------------------------------------
 class TrackCache:
-    """Хранит все треки в RAM, чтобы не ходить в БД каждый раз."""
     def __init__(self, db_path):
         self.db_path = db_path
-        self.tracks = []  # список кортежей (id, title, artist, album, duration, cover_path)
-        self.tracks_by_id = {}  # id -> кортеж
+        self.tracks = []
+        self.tracks_by_id = {}
         self.loaded = False
         self.cover_cache = LruCache(MAX_COVER_CACHE)
 
     def load(self):
-        """Загружает все треки из БД в RAM (один раз)."""
         if self.loaded:
             return
         try:
             conn = sqlite3.connect(self.db_path)
             c = conn.cursor()
-            c.execute("SELECT id, title, artist, album, duration, cover_path FROM tracks ORDER BY title")
+            c.execute("SELECT id, title, artist, album, duration, cover_path, path FROM tracks ORDER BY title")
             self.tracks = c.fetchall()
             conn.close()
             self.tracks_by_id = {t[0]: t for t in self.tracks}
@@ -93,16 +89,13 @@ class TrackCache:
             self.tracks_by_id = {}
 
     def get_track(self, track_id):
-        """Быстрый доступ по ID без запроса к БД."""
         return self.tracks_by_id.get(track_id)
 
     def get_all(self):
-        """Вернуть все треки для RecycleView."""
         self.load()
         return self.tracks
 
     def invalidate(self):
-        """Сбросить кэш (после сканирования)."""
         self.tracks = []
         self.tracks_by_id = {}
         self.loaded = False
@@ -419,27 +412,35 @@ def scan_and_collect(db_path, dst_dir, covers_dir, progress_cb):
 
 
 # ---------------------------------------------------------------------------
-# ОПТИМИЗИРОВАННЫЙ TrackItem
-# - BoxLayout вместо MDBoxLayout (быстрее)
-# - Меньше виджетов
-# - Кэш обложек
+# TrackItem — с кнопкой play вместо обработки всей строки
 # ---------------------------------------------------------------------------
 class TrackItem(BoxLayout):
     track_id = NumericProperty(0)
     title = StringProperty("")
-    subtitle = StringProperty("")
+    artist = StringProperty("")
     duration = StringProperty("")
 
     def __init__(self, **kwargs):
         super().__init__(
             orientation="horizontal",
             size_hint_y=None,
-            height=dp(56),  # уменьшили высоту
-            padding=dp(6),
-            spacing=dp(6),
+            height=dp(56),
+            padding=[dp(4), dp(2)],
+            spacing=dp(4),
             **kwargs
         )
-        # Только 2 Label вместо 3 — subtitle объединяет artist+album+duration
+
+        # Кнопка play — маленькая, 40dp
+        self.play_btn = MDIconButton(
+            icon="play",
+            size_hint=(None, None),
+            size=(dp(40), dp(40)),
+            theme_text_color="Primary",
+        )
+        self.play_btn.bind(on_release=self._on_play_press)
+        self.add_widget(self.play_btn)
+
+        # Название трека
         self.title_label = Label(
             halign="left",
             valign="middle",
@@ -450,39 +451,51 @@ class TrackItem(BoxLayout):
         )
         self.add_widget(self.title_label)
 
-        self.subtitle_label = Label(
-            halign="right",
+        # Исполнитель
+        self.artist_label = Label(
+            halign="left",
             valign="middle",
             font_size="11sp",
             color=(0.7, 0.7, 0.7, 1),
             size_hint_x=None,
-            width=dp(80),
+            width=dp(90),
             shorten=True,
         )
-        self.add_widget(self.subtitle_label)
+        self.add_widget(self.artist_label)
 
-        # Биндим один раз — это быстро
+        # Длительность
+        self.duration_label = Label(
+            halign="right",
+            valign="middle",
+            font_size="11sp",
+            color=(0.6, 0.6, 0.6, 1),
+            size_hint_x=None,
+            width=dp(44),
+        )
+        self.add_widget(self.duration_label)
+
         self.bind(title=self._update_title)
-        self.bind(subtitle=self._update_subtitle)
+        self.bind(artist=self._update_artist)
+        self.bind(duration=self._update_duration)
 
     def _update_title(self, inst, val):
         self.title_label.text = val
 
-    def _update_subtitle(self, inst, val):
-        self.subtitle_label.text = val
+    def _update_artist(self, inst, val):
+        self.artist_label.text = val
 
-    def on_touch_down(self, touch):
+    def _update_duration(self, inst, val):
+        self.duration_label.text = val
+
+    def _on_play_press(self, *_):
+        """Кнопка play — обрабатывается только она, не вся строка."""
         try:
-            if self.collide_point(*touch.pos) and self.track_id and self.track_id > 0:
+            if self.track_id and self.track_id > 0:
                 app = MDApp.get_running_app()
                 if app:
-                    if app.root.current != "list":
-                        app.root.current = "list"
-                    Clock.schedule_once(lambda dt: app.play_track(self.track_id), 0)
-                return True
+                    app.play_track(self.track_id)
         except Exception as e:
-            print(f"TrackItem touch error: {e}")
-        return super().on_touch_down(touch)
+            print(f"TrackItem play error: {e}")
 
 
 Factory.register('TrackItem', cls=TrackItem)
@@ -567,14 +580,13 @@ ScreenManager:
         MDTopAppBar:
             title: "Библиотека"
             left_action_items: [["arrow-left", lambda x: app.go_main()]]
+            right_action_items: [["play-all", lambda x: app.play_all()]]
 
         RecycleView:
             id: rv
             viewclass: "TrackItem"
             scroll_type: ['bars', 'content']
             bar_width: dp(6)
-            bar_color: 0.4, 0.4, 0.4, 0.5
-            bar_inactive_color: 0.3, 0.3, 0.3, 0.3
             RecycleBoxLayout:
                 default_size: None, dp(56)
                 default_size_hint: 1, None
@@ -658,12 +670,10 @@ class MusicApp(MDApp):
         self.db_path, self.dst_dir, self.covers_dir = get_app_dirs()
         init_db(self.db_path)
 
-        # Кэш треков в памяти
         self.track_cache = TrackCache(self.db_path)
 
-        # Состояние плеера
         self.sound = None
-        self.preloaded_sound = None  # предзагруженный следующий трек
+        self.preloaded_sound = None
         self.current_track_id = None
         self.current_track_path = None
         self.track_queue = []
@@ -686,11 +696,10 @@ class MusicApp(MDApp):
         )
 
     def on_pause(self):
-        print("App paused - continuing in background")
         return True
 
     def on_resume(self):
-        print("App resumed")
+        pass
 
     def go_main(self):
         self.root.current = "main"
@@ -722,7 +731,6 @@ class MusicApp(MDApp):
         def worker():
             try:
                 stats = scan_and_collect(self.db_path, self.dst_dir, self.covers_dir, progress)
-                # Сбрасываем кэш после сканирования
                 self.track_cache.invalidate()
                 Clock.schedule_once(lambda dt: self._done(stats), 0)
             except Exception:
@@ -769,17 +777,15 @@ class MusicApp(MDApp):
         self._err_dialog.open()
 
     def show_list(self):
-        """Быстрая загрузка из кэша в RAM."""
+        """Быстрая загрузка из кэша."""
         try:
-            # Берём данные из кэша (БД не трогаем!)
             tracks = self.track_cache.get_all()
             print(f"TrackCache returned {len(tracks)} tracks")
 
             self.track_queue = [t[0] for t in tracks]
             
-            # Формируем данные для RecycleView
             self.track_data = []
-            for track_id, title, artist, album, duration, cover_path in tracks:
+            for track_id, title, artist, album, duration, cover_path, path in tracks:
                 if duration > 0:
                     mins = duration // 60
                     secs = duration % 60
@@ -787,18 +793,16 @@ class MusicApp(MDApp):
                 else:
                     duration_str = "--:--"
 
-                # subtitle = artist + duration (обложки пока не грузим)
                 self.track_data.append({
                     'track_id': track_id,
                     'title': title,
-                    'subtitle': f"{duration_str}",
+                    'artist': artist,
+                    'duration': duration_str,
                 })
 
             list_screen = self.root.get_screen("list")
             rv = list_screen.ids.rv
             rv.data = self.track_data
-            
-            print(f"RecycleView updated: {len(rv.data)} items")
 
             self.root.current = "list"
             self.update_mode_icon()
@@ -812,6 +816,37 @@ class MusicApp(MDApp):
                 pass
             self._last_error = err
 
+    def play_all(self):
+        """Автозапуск всего списка — играет первый трек."""
+        try:
+            # Если список не открыт — открываем
+            if self.root.current != "list":
+                self.show_list()
+
+            # Если очередь пуста — обновляем из кэша
+            if not self.track_queue:
+                tracks = self.track_cache.get_all()
+                self.track_queue = [t[0] for t in tracks]
+
+            if self.track_queue:
+                # Если уже играет что-то — останавливаем
+                if self.sound:
+                    try:
+                        self.sound.stop()
+                        self.sound.unload()
+                    except Exception:
+                        pass
+                    self.sound = None
+
+                self.queue_index = 0
+                self.play_track(self.track_queue[0])
+                print(f"Play all: started with track {self.track_queue[0]}")
+            else:
+                self.root.get_screen("main").ids.status_label.text = "Список пуст! Сначала сканируйте."
+                self.root.current = "main"
+        except Exception as e:
+            print(f"play_all error: {e}")
+
     # ---------------------------------------------------------------------------
     # Воспроизведение с предзагрузкой
     # ---------------------------------------------------------------------------
@@ -821,29 +856,18 @@ class MusicApp(MDApp):
             if track_id is None or track_id == 0:
                 return
 
-            # Берём из кэша (быстро!)
             track = self.track_cache.get_track(track_id)
             if not track:
-                print(f"Track {track_id} not in cache")
-                return
+                # Если кэш пуст — грузим
+                self.track_cache.load()
+                track = self.track_cache.get_track(track_id)
+                if not track:
+                    print(f"Track {track_id} not in cache")
+                    return
 
-            _, title, artist, album, duration, cover_path = track
-
-            # Получаем путь из БД (только путь, остальное из кэша)
-            conn = sqlite3.connect(self.db_path)
-            c = conn.cursor()
-            c.execute("SELECT path FROM tracks WHERE id=?", (track_id,))
-            row = c.fetchone()
-            conn.close()
-
-            if not row:
-                print(f"Track {track_id} path not found")
-                return
-
-            path = row[0]
+            _, title, artist, album, duration, cover_path, path = track
             print(f"Playing: {title} by {artist}")
 
-            # Останавливаем текущий
             if self.sound:
                 try:
                     self.sound.stop()
@@ -851,7 +875,7 @@ class MusicApp(MDApp):
                 except Exception:
                     pass
 
-            # Проверяем, не предзагружен ли уже этот трек
+            # Используем предзагруженный если это тот же трек
             if self.preloaded_sound and self.current_track_path == path:
                 self.sound = self.preloaded_sound
                 self.preloaded_sound = None
@@ -872,7 +896,6 @@ class MusicApp(MDApp):
             self.sound.play()
             self.is_playing = True
 
-            # Обновляем UI
             try:
                 list_screen = self.root.get_screen("list")
                 list_screen.ids.now_playing_label.text = f"♪ {title} — {artist}"
@@ -883,7 +906,6 @@ class MusicApp(MDApp):
             except Exception as e:
                 print(f"UI update error: {e}")
 
-            # Предзагружаем следующий трек в отдельном потоке
             if PRELOAD_NEXT:
                 threading.Thread(target=self._preload_next, daemon=True).start()
 
@@ -898,27 +920,20 @@ class MusicApp(MDApp):
             self._last_error = err
 
     def _preload_next(self):
-        """Предзагружает следующий трек в фоне."""
         try:
             next_id = self._get_next_track_id()
             if next_id and next_id != self.current_track_id:
                 track = self.track_cache.get_track(next_id)
                 if track:
-                    conn = sqlite3.connect(self.db_path)
-                    c = conn.cursor()
-                    c.execute("SELECT path FROM tracks WHERE id=?", (next_id,))
-                    row = c.fetchone()
-                    conn.close()
-                    if row:
-                        sound = SoundLoader.load(row[0])
-                        if sound:
-                            self.preloaded_sound = sound
-                            print(f"Preloaded next track: {track[1]}")
+                    path = track[6]
+                    sound = SoundLoader.load(path)
+                    if sound:
+                        self.preloaded_sound = sound
+                        print(f"Preloaded next track: {track[1]}")
         except Exception as e:
             print(f"preload error: {e}")
 
     def _get_next_track_id(self):
-        """Возвращает ID следующего трека по режиму."""
         if not self.track_queue:
             return None
 
